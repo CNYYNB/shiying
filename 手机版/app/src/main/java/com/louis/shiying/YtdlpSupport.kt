@@ -13,8 +13,12 @@ object YtdlpSupport {
 
     /** Format selector. TikTok: never pick the watermarked "download" format. */
     fun formatArg(platform: Platform): String =
-        if (platform == Platform.TIKTOK) "bv*[format_note!*=atermark]+ba/b[format_note!*=atermark]/bv*+ba/b"
-        else "bv*+ba/b"
+        when (platform) {
+            Platform.TIKTOK -> "bv*[format_note!*=atermark]+ba/b[format_note!*=atermark]/bv*+ba/b"
+            // X serves a complete mp4 (video + audio) over plain https at every size: no HLS fragments, no merge step.
+            Platform.X -> "b[protocol=https]/bv*+ba/b"
+            else -> "bv*+ba/b"
+        }
 
     private fun common(cookieFile: String?, verbose: Boolean = false): List<String> {
         val a = mutableListOf(
@@ -302,7 +306,7 @@ object YtdlpSupport {
             has("failed to extract", "unable to extract", "please report this issue", "keyerror", "typeerror", "jsonerror", "unable to download api page", "http error 403", "forbidden") ->
                 "解析失败：$name 可能改版了或拒绝了请求。请点「⋮ → 更新解析引擎」后重试${if (platform.loginUrl != null) "，或登录后再试" else ""}"
             line.isNotBlank() -> "解析失败：${line.take(140)}"
-            else -> "解析失败（解析引擎没有返回原因）"
+            else -> "解析失败（解析引擎中途退出、没有报错，常见于网络断开 / VPN 切换或后台被系统清理。请保持网络稳定后重试，或点「更换」选低一档画质）"
         }
     }
 }

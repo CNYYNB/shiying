@@ -136,7 +136,7 @@ object Engine {
 
     private fun takesValue(k: String) = k in setOf("-f", "-S", "-o", "--playlist-items", "--socket-timeout", "--retries", "--extractor-retries",
         "--cookies", "--load-info-json", "--merge-output-format", "--concurrent-fragments", "--proxy", "--extractor-args", "--plugin-dirs",
-        "--cache-dir", "--js-runtimes")
+        "--cache-dir", "--js-runtimes", "--fragment-retries")
 
     private class Run(val out: String, val err: String)
 
@@ -270,14 +270,31 @@ object Engine {
         val js = if (post.platform == Platform.YOUTUBE) DenoSupport.jsRuntimeArgs(runCatching { Deno.prepare(ctx) }.getOrNull()?.absolutePath) else emptyList()
         val opts = YtdlpSupport.downloadOptions(post.platform, q, cookies?.absolutePath, info.absolutePath, outDir.absolutePath) + post.ytdlpArgs + js
         // YouTube stream URLs are bound to the IP that parsed them: download the same way (VPN directly, or the proxy if parse used it).
-        val req = request(null, opts, autoProxy = post.platform != Platform.YOUTUBE)
+        val tail = ArrayDeque<String>()
+        fun run(o: List<String>) {
+            YoutubeDL.getInstance().execute(request(null, o, autoProxy = post.platform != Platform.YOUTUBE), procId, false) { pct, _, line ->
+                if (line.isNotBlank()) { tail.addLast(line); if (tail.size > 20) tail.removeFirst() }
+                progress(pct, line)
+            }
+        }
         try {
-            YoutubeDL.getInstance().execute(req, procId, false) { pct, _, line -> progress(pct, line) }
+            try {
+                run(opts)
+            } catch (e: YoutubeDLException) {
+                if (Downloader.cancelRequested) throw e
+                // One quiet retry: single connection, no parallel fragments (flaky VPN links drop them).
+                val err = e.message.orEmpty()
+                if (YtdlpSupport.errorLine(err).isNotBlank() && !YtdlpSupport.netProblem(err)) throw e
+                outDir.listFiles()?.forEach { it.delete() }
+                progress(0f, "下载中断，正在重试…")
+                run(opts.toMutableList().apply { val i = indexOf("--concurrent-fragments"); if (i >= 0) set(i + 1, "1") } + listOf("--retries", "10", "--fragment-retries", "10"))
+            }
         } catch (e: YoutubeDL.CanceledException) {
             throw Cancelled()
         } catch (e: YoutubeDLException) {
             if (Downloader.cancelRequested) throw Cancelled()
-            throw UserError(YtdlpSupport.errorMessage(e.message ?: "", post.platform).replace("解析失败", "下载失败"))
+            val err = e.message.orEmpty().ifBlank { tail.joinToString("\n") }
+            throw UserError(YtdlpSupport.errorMessage(err, post.platform).replace("解析失败", "下载失败"))
         }
         val files = outDir.listFiles()?.filter { f ->
             f.isFile && f.length() > 0 && !f.name.endsWith(".part") && !f.name.endsWith(".ytdl") && !f.name.endsWith(".json") &&
